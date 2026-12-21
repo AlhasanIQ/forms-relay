@@ -49,18 +49,47 @@ type Match struct {
 	MaxSpamScore *int     `toml:"max_spam_score"`
 	SpamSignal   []string `toml:"spam_signal"`
 
-	// Regular expressions (RE2 syntax) searched for in the named field.
+	// Regular expressions (RE2 syntax) searched for in a field's value, by
+	// field name.
+	Fields map[string]string `toml:"fields"`
+	// Shorthand for the same condition on the default form's fields.
 	Name    string `toml:"name"`
 	Email   string `toml:"email"`
 	Company string `toml:"company"`
 	Message string `toml:"message"`
 
-	name, email, company, message *regexp.Regexp
+	fields []fieldMatch // every condition above, compiled, in name order
+}
+
+type fieldMatch struct {
+	name string
+	expr string
+	re   *regexp.Regexp
+}
+
+// fieldExprs gathers the field conditions, shorthand included. A field named
+// both ways is reported in clash.
+func (m *Match) fieldExprs() (exprs map[string]string, clash []string) {
+	exprs = map[string]string{}
+	for name, expr := range m.Fields {
+		exprs[name] = expr
+	}
+	for _, f := range [][2]string{{"name", m.Name}, {"email", m.Email}, {"company", m.Company}, {"message", m.Message}} {
+		if f[1] == "" {
+			continue
+		}
+		if _, twice := exprs[f[0]]; twice {
+			clash = append(clash, f[0])
+		}
+		exprs[f[0]] = f[1]
+	}
+	return exprs, clash
 }
 
 func (m *Match) unconditional() bool {
 	return len(m.Site) == 0 && len(m.Topic) == 0 && m.MinSpamScore == nil && m.MaxSpamScore == nil &&
-		len(m.SpamSignal) == 0 && m.Name == "" && m.Email == "" && m.Company == "" && m.Message == ""
+		len(m.SpamSignal) == 0 && len(m.Fields) == 0 &&
+		m.Name == "" && m.Email == "" && m.Company == "" && m.Message == ""
 }
 
 func (m *Match) matches(sub *Submission) bool {
@@ -81,13 +110,8 @@ func (m *Match) matches(sub *Submission) bool {
 	}) {
 		return false
 	}
-	for _, f := range []struct {
-		re    *regexp.Regexp
-		value string
-	}{
-		{m.name, sub.Name}, {m.email, sub.Email}, {m.company, sub.Company}, {m.message, sub.Message},
-	} {
-		if f.re != nil && !f.re.MatchString(f.value) {
+	for _, f := range m.fields {
+		if !f.re.MatchString(sub.Value(f.name)) {
 			return false
 		}
 	}
@@ -104,11 +128,36 @@ type Route struct {
 	Stop bool `toml:"stop"`
 }
 
-// Routing is the content of the routing file: where submissions can go, and
-// which of them go where.
+// Routing is the content of the routing file: what each site's form accepts,
+// where submissions can go, and which of them go where.
 type Routing struct {
+	Forms        []FormConfig                 `toml:"forms"`
 	Destinations map[string]DestinationConfig `toml:"destinations"`
 	Routes       []Route                      `toml:"routes"`
+
+	// Resolved from Forms by validate: the form of every site that has its
+	// own, and the one every other site uses.
+	siteForms map[string]*FormConfig
+	fallback  *FormConfig
+}
+
+// form returns the form a site's submissions are read with.
+func (r *Routing) form(site string) *FormConfig {
+	if f, ok := r.siteForms[site]; ok {
+		return f
+	}
+	return r.fallback
+}
+
+// forms lists the distinct forms in use, the default one first.
+func (r *Routing) forms() []*FormConfig {
+	out := []*FormConfig{r.fallback}
+	for i := range r.Forms {
+		if f := &r.Forms[i]; f != r.fallback {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // LoadRouting reads and validates a routing file.
@@ -161,16 +210,19 @@ func routingFromEnv(getenv func(string) string, sites map[string]string) (Routin
 		r.Destinations["telegram"] = DestinationConfig{Type: "telegram", TokenEnv: "TELEGRAM_BOT_TOKEN", ChatID: get("TELEGRAM_CHAT_ID")}
 		r.Routes = append(r.Routes, Route{Name: "telegram", To: []string{"telegram"}})
 	}
-	return r, r.validate(getenv)
+	err := r.validate(getenv)
+	return r, err
 }
 
-func (r *Routing) destinationNames() []string {
-	names := make([]string, 0, len(r.Destinations))
-	for name := range r.Destinations {
-		names = append(names, name)
+func (r *Routing) destinationNames() []string { return sortedKeys(r.Destinations) }
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
-	sort.Strings(names)
-	return names
+	sort.Strings(keys)
+	return keys
 }
 
 var (
@@ -184,6 +236,40 @@ var (
 func (r *Routing) validate(getenv func(string) string) error {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
+	r.siteForms, r.fallback = map[string]*FormConfig{}, nil
+	for i := range r.Forms {
+		f := &r.Forms[i]
+		where := "the default form"
+		if len(f.Sites) > 0 {
+			where = "form for " + strings.Join(f.Sites, ", ")
+		}
+		if err := f.validate(where); err != nil {
+			errs = append(errs, err)
+		}
+		if len(f.Sites) == 0 {
+			if r.fallback != nil {
+				fail("two forms name no sites; only one can be the default")
+			}
+			r.fallback = f
+		}
+		for _, site := range f.Sites {
+			if r.siteForms[site] != nil {
+				fail("site %q has two forms", site)
+			}
+			r.siteForms[site] = f
+		}
+	}
+	if r.fallback == nil {
+		builtin := defaultForm()
+		r.fallback = &builtin
+	}
+	declared := map[string]bool{}
+	for _, f := range r.forms() {
+		for _, c := range f.Fields {
+			declared[c.Name] = true
+		}
+	}
 
 	for _, name := range r.destinationNames() {
 		d := r.Destinations[name]
@@ -288,21 +374,23 @@ func (r *Routing) validate(getenv func(string) string) error {
 				fail("route %q: unknown spam_signal %q", rt.Name, s)
 			}
 		}
-		for _, f := range []struct {
-			field, expr string
-			re          **regexp.Regexp
-		}{
-			{"name", rt.When.Name, &rt.When.name}, {"email", rt.When.Email, &rt.When.email},
-			{"company", rt.When.Company, &rt.When.company}, {"message", rt.When.Message, &rt.When.message},
-		} {
-			if f.expr == "" {
+		exprs, clash := rt.When.fieldExprs()
+		for _, name := range clash {
+			fail("route %q: field %q has two conditions", rt.Name, name)
+		}
+		rt.When.fields = nil
+		for _, name := range sortedKeys(exprs) {
+			// A condition on a field no form has would never hold, and the
+			// route would silently match nothing.
+			if !declared[name] {
+				fail("route %q: no form declares a field %q", rt.Name, name)
+			}
+			re, err := regexp.Compile(exprs[name])
+			if err != nil {
+				fail("route %q: when.%s: %v", rt.Name, name, err)
 				continue
 			}
-			re, err := regexp.Compile(f.expr)
-			if err != nil {
-				fail("route %q: when.%s: %v", rt.Name, f.field, err)
-			}
-			*f.re = re
+			rt.When.fields = append(rt.When.fields, fieldMatch{name, exprs[name], re})
 		}
 	}
 	return errors.Join(errs...)
@@ -333,14 +421,22 @@ func (r *Routing) resolve(sub *Submission) (destinations, routes []string) {
 // never prints a secret.
 func (c Config) Describe() string {
 	var b strings.Builder
-	sites := make([]string, 0, len(c.Sites))
-	for name := range c.Sites {
-		sites = append(sites, name)
-	}
-	sort.Strings(sites)
 	b.WriteString("sites\n")
-	for _, name := range sites {
+	for _, name := range sortedKeys(c.Sites) {
 		fmt.Fprintf(&b, "  %-16s %s\n", name, c.Sites[name])
+	}
+	b.WriteString("forms\n")
+	for _, f := range c.Routing.forms() {
+		who := "every other site"
+		if len(f.Sites) > 0 {
+			who = strings.Join(f.Sites, ", ")
+		} else if len(c.Routing.siteForms) == 0 {
+			who = "every site"
+		}
+		fmt.Fprintf(&b, "  %s (honeypot %s)\n", who, f.Honeypot)
+		for _, field := range f.Fields {
+			fmt.Fprintf(&b, "    %-16s %s\n", field.Name, field.describe())
+		}
 	}
 	b.WriteString("destinations\n")
 	for _, name := range c.Routing.destinationNames() {
@@ -387,10 +483,8 @@ func (m *Match) String() string {
 		parts = append(parts, fmt.Sprintf("spam score <= %d", *m.MaxSpamScore))
 	}
 	list("spam signal", m.SpamSignal)
-	for _, f := range [][2]string{{"name", m.Name}, {"email", m.Email}, {"company", m.Company}, {"message", m.Message}} {
-		if f[1] != "" {
-			parts = append(parts, fmt.Sprintf("%s ~ /%s/", f[0], f[1]))
-		}
+	for _, f := range m.fields {
+		parts = append(parts, fmt.Sprintf("%s ~ /%s/", f.name, f.expr))
 	}
 	return strings.Join(parts, " and ")
 }

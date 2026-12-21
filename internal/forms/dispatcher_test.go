@@ -71,7 +71,7 @@ func TestDeliveryIsRetriedAcrossFailuresAndRestarts(t *testing.T) {
 		}
 		return nil
 	}
-	sub := accept(t, f.store, Submission{Site: "example", Name: "Ada", Email: "ada@example.com"}, "chat")
+	sub := accept(t, f.store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com")}, "chat")
 
 	wantWaits := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
 	for i, wait := range wantWaits {
@@ -111,7 +111,7 @@ func TestRejectedDeliveryStaysFailedUntilRequeued(t *testing.T) {
 		}
 		return nil
 	}
-	accept(t, f.store, Submission{Site: "example", Name: "Ada", Email: "ada@example.com"}, "chat")
+	accept(t, f.store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com")}, "chat")
 
 	f.pass()
 	if st := f.stats(); st.Failed != 1 || st.Pending != 0 {
@@ -135,7 +135,7 @@ func TestRejectedDeliveryStaysFailedUntilRequeued(t *testing.T) {
 func TestDeliveryIsAbandonedAfterGiveUpAge(t *testing.T) {
 	f := newDispatchFixture(t)
 	f.dest.fail = func(int) error { return errors.New("connection refused") }
-	accept(t, f.store, Submission{Site: "example", Name: "Ada", Email: "ada@example.com"}, "chat")
+	accept(t, f.store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com")}, "chat")
 
 	f.pass()
 	if st := f.stats(); st.Pending != 1 {
@@ -159,7 +159,7 @@ func TestRateLimitPausesTheDestination(t *testing.T) {
 		return nil
 	}
 	for _, name := range []string{"Ada", "Grace"} {
-		accept(t, f.store, Submission{Site: "example", Name: name, Email: "x@example.com"}, "chat")
+		accept(t, f.store, Submission{Site: "example", Fields: contact("name", name, "email", "x@example.com")}, "chat")
 	}
 
 	if pause := f.pass(); pause != 40*time.Second {
@@ -182,7 +182,7 @@ func TestRetryAfterIsCapped(t *testing.T) {
 	f.dest.fail = func(int) error {
 		return &DeliveryError{Err: errors.New("rate limited (429)"), RetryAfter: 1e6 * time.Hour}
 	}
-	accept(t, f.store, Submission{Site: "example", Name: "Ada", Email: "ada@example.com"}, "chat")
+	accept(t, f.store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com")}, "chat")
 
 	if pause := f.pass(); pause != maxPause {
 		t.Fatalf("pause = %s, want it capped at %s", pause, maxPause)
@@ -211,7 +211,7 @@ func TestShutdownLeavesInterruptedDeliveryPending(t *testing.T) {
 	})
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	disp := newDispatcher(store, map[string]Destination{"chat": blocked}, newMetrics(nil, []string{"chat"}, nil), log)
-	accept(t, store, Submission{Site: "example", Name: "Ada", Email: "ada@example.com"}, "chat")
+	accept(t, store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com")}, "chat")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

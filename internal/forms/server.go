@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -76,6 +77,9 @@ func NewServer(cfg Config, store *Store, log *slog.Logger) (*Server, error) {
 // newServer wires a server to the given destinations. With a NATS connection,
 // deliveries go through JetStream; with nil, the outbox makes them directly.
 func newServer(cfg Config, store *Store, dests map[string]Destination, nc *nats.Conn, log *slog.Logger) (*Server, error) {
+	if cfg.Routing.fallback == nil {
+		return nil, errors.New("routing was not validated: it has no default form")
+	}
 	originToSite := make(map[string]string, len(cfg.Sites))
 	for name, origin := range cfg.Sites {
 		originToSite[origin] = name
@@ -202,36 +206,43 @@ func (s *Server) handleContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	asJSON := wantsJSON(r)
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	var err error
 	if ct := r.Header.Get("Content-Type"); strings.HasPrefix(ct, "multipart/form-data") {
-		_ = r.ParseMultipartForm(1 << 20)
+		err = r.ParseMultipartForm(maxBodyBytes)
 	} else {
-		_ = r.ParseForm()
+		err = r.ParseForm()
+	}
+	if tooLarge := new(http.MaxBytesError); errors.As(err, &tooLarge) {
+		// Nothing of an oversized request is stored: it was not read.
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "status": "too_large"})
+		return
 	}
 
-	asJSON := wantsJSON(r)
 	returnTo := r.FormValue("returnTo")
+	site := normalizeText(r.FormValue("site"), 40)
+	siteOrigin, known := s.cfg.Sites[site]
 
 	// Capture every field of every submission up front so the whole attempt is
-	// logged regardless of outcome.
+	// logged regardless of outcome. An unknown site has no form of its own, so
+	// what it sent is read with the default one.
+	form := s.cfg.Routing.form(site)
+	fields, problems := form.read(r.Form)
 	sub := Submission{
-		Site:      normalizeText(r.FormValue("site"), 40),
-		Name:      normalizeText(r.FormValue("name"), 160),
-		Email:     normalizeLower(r.FormValue("email"), 320),
-		Phone:     normalizeText(r.FormValue("phone"), 30),
-		Company:   normalizeText(r.FormValue("company"), 200),
-		Message:   normalizeText(r.FormValue("message"), 2000),
-		Topic:     normalizeText(r.FormValue("topic"), 80),
+		Site:      site,
+		Topic:     normalizeText(r.FormValue("topic"), maxTopicLength),
+		Fields:    fields,
 		IP:        clientIP(r),
 		UserAgent: normalizeText(r.UserAgent(), 512),
 		Origin:    strings.TrimRight(r.Header.Get("Origin"), "/"),
 		Referer:   normalizeText(r.Referer(), 512),
-		Honeypot:  strings.TrimSpace(r.FormValue("company_website")) != "",
+		Honeypot:  strings.TrimSpace(r.FormValue(form.Honeypot)) != "",
 	}
 	if sub.Topic == "" {
 		sub.Topic = defaultTopic
 	}
-
-	siteOrigin, known := s.cfg.Sites[sub.Site]
 
 	// Honeypot: log as spam, then silently accept so the bot gets no signal.
 	if sub.Honeypot {
@@ -257,8 +268,14 @@ func (s *Server) handleContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len([]rune(sub.Name)) < 2 || !isValidEmail(sub.Email) {
+	if len(problems) > 0 {
 		s.record(sub, OutcomeInvalid)
+		if asJSON {
+			// A script can show each problem beside its input. A browser
+			// without one is sent back with the status alone.
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "status": "invalid", "errors": problems})
+			return
+		}
 		s.fail(w, r, asJSON, siteOrigin, returnTo, http.StatusBadRequest, "invalid")
 		return
 	}
@@ -340,9 +357,14 @@ func (s *Server) plan(sub *Submission) (planned []PlannedDelivery, routes, coale
 // the same content posted again does.
 func fingerprint(sub Submission) string {
 	h := sha256.New()
-	for _, field := range []string{sub.Site, sub.Email, strings.ToLower(sub.Name), strings.ToLower(sub.Message)} {
-		h.Write([]byte(field))
+	write := func(v string) {
+		h.Write([]byte(strings.ToLower(v)))
 		h.Write([]byte{0})
+	}
+	write(sub.Site)
+	for _, f := range sub.Fields {
+		write(f.Name)
+		write(f.Value)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

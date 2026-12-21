@@ -62,28 +62,64 @@ func (t *telegram) Deliver(ctx context.Context, d Delivery) error {
 // UTF-16 code units, so an emoji is two.
 const telegramLimit = 4096
 
-// formatText renders a submission as plain text for a chat. The message is
-// given whatever room the other lines leave, so a long one is shortened rather
-// than rejected by Telegram -- a rejection is permanent, and the text would be
-// just as long on a requeue.
+// formatText renders a submission as plain text for a chat: the form's
+// fields in order, with the message field last among them.
 func formatText(m Submission) string {
-	head := []string{
-		"\U0001F4AC " + clip(topicLabel(m.Topic, "Contact message"), 80),
-		"Site: " + m.Site,
-		"Name: " + clip(m.Name, 120),
-		"Email: " + clip(m.Email, 160),
-		"Phone: " + clip(orText(m.Phone, "n/a"), 30),
-		"Company: " + clip(orText(m.Company, "n/a"), 120),
-		"Topic: " + clip(m.Topic, 80),
+	return fit(telegramLimit, m, func(fieldLen, messageRoom int) string {
+		lines := []string{
+			"\U0001F4AC " + clip(topicLabel(m.Topic, "Contact message"), 80),
+			"Site: " + m.Site,
+		}
+		var message *Field
+		for i, f := range m.Fields {
+			if f.Role == RoleMessage {
+				message = &m.Fields[i]
+				continue
+			}
+			lines = append(lines, clip(f.Label, maxLabel)+": "+clip(orText(f.Value, "n/a"), fieldLen))
+		}
+		lines = append(lines, "Topic: "+clip(m.Topic, maxTopicLength))
+		if message != nil {
+			text := clipUnits(orText(message.Value, "(no message)"), messageRoom)
+			lines = append(lines, clip(message.Label, maxLabel)+": "+text)
+		}
+		lines = append(lines, "IP: "+clip(orText(m.IP, "n/a"), 80))
+		if m.SpamScore > 0 {
+			lines = append(lines, "Spam score: "+spamLine(m))
+		}
+		return strings.Join(lines, "\n")
+	})
+}
+
+// A chat rejects a message over its length limit, and that rejection is
+// permanent: the text would be just as long on a requeue. So a submission is
+// always made to fit. The widths below are what a field is shown at when
+// there is room, which there is for any ordinary form.
+const (
+	maxLabel       = 40  // characters of a field's label
+	maxFieldShown  = 160 // characters of a field other than the message
+	minMessageRoom = 200 // UTF-16 units kept for the message while fields are narrowed
+)
+
+// fit renders a submission within limit UTF-16 units. build lays the message
+// out with every field but the message cut to fieldLen characters and the
+// message to messageRoom units. Fields are narrowed, by halves, only when a
+// form has so many long values that the message would otherwise be squeezed
+// out.
+func fit(limit int, m Submission, build func(fieldLen, messageRoom int) string) string {
+	reserve := 0
+	if m.role(RoleMessage) != "" {
+		reserve = minMessageRoom
 	}
-	tail := []string{"IP: " + clip(orText(m.IP, "n/a"), 80)}
-	if m.SpamScore > 0 {
-		tail = append(tail, "Spam score: "+spamLine(m))
+	fieldLen := maxFieldShown
+	for ; fieldLen > 8; fieldLen /= 2 {
+		if units(build(fieldLen, 0))+reserve <= limit {
+			break
+		}
 	}
-	const label = "Message: "
-	used := units(strings.Join(head, "\n")) + units(strings.Join(tail, "\n")) + units(label) + 2
-	message := clipUnits(clip(orText(m.Message, "(no message)"), 1000), telegramLimit-used)
-	return strings.Join(append(append(head, label+message), tail...), "\n")
+	// build(n, 0) holds a one-unit ellipsis where the message goes.
+	room := limit - units(build(fieldLen, 0)) + 1
+	return clipUnits(build(fieldLen, max(room, 1)), limit)
 }
 
 // units is the length of v in UTF-16 code units.
@@ -118,7 +154,7 @@ func formatBurstText(m Submission) string {
 		"\U0001F4E5 Submission burst",
 		"Submissions are arriving faster than they are shown here one by one.",
 		"Site: " + m.Site,
-		"Latest: " + clip(orText(m.Email, "n/a"), 160),
+		"Latest: " + clip(orText(m.role(RoleEmail), "n/a"), 160),
 		"IP: " + clip(orText(m.IP, "n/a"), 80),
 		"",
 		"Every one of them is stored. Further messages are coalesced until the",

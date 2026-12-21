@@ -111,17 +111,20 @@ func postJSON(ctx context.Context, client *http.Client, target string, header ht
 // submissionData is the JSON a machine destination receives: the data of the
 // CloudEvent. Field names are a public contract; see docs/events.md.
 type submissionData struct {
-	ID         string     `json:"id"`
-	ReceivedAt time.Time  `json:"received_at"`
-	Site       string     `json:"site"`
-	Topic      string     `json:"topic"`
-	Name       string     `json:"name"`
-	Email      string     `json:"email"`
-	Phone      string     `json:"phone,omitempty"`
-	Company    string     `json:"company,omitempty"`
-	Message    string     `json:"message,omitempty"`
-	Client     clientData `json:"client"`
-	Spam       spamData   `json:"spam"`
+	ID         string    `json:"id"`
+	ReceivedAt time.Time `json:"received_at"`
+	Site       string    `json:"site"`
+	Topic      string    `json:"topic"`
+	Name       string    `json:"name"`
+	Email      string    `json:"email"`
+	Phone      string    `json:"phone,omitempty"`
+	Company    string    `json:"company,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	// Fields holds every field of the site's form by name, sent or not. The
+	// five above repeat the fields of those names, for a form that has them.
+	Fields map[string]string `json:"fields"`
+	Client clientData        `json:"client"`
+	Spam   spamData          `json:"spam"`
 }
 
 type clientData struct {
@@ -150,10 +153,16 @@ func newSubmissionData(sub Submission) submissionData {
 	if signals == nil {
 		signals = []string{}
 	}
+	fields := make(map[string]string, len(sub.Fields))
+	for _, f := range sub.Fields {
+		fields[f.Name] = f.Value
+	}
 	return submissionData{
 		ID: sub.EventID, ReceivedAt: sub.CreatedAt.UTC(),
 		Site: sub.Site, Topic: sub.Topic,
-		Name: sub.Name, Email: sub.Email, Phone: sub.Phone, Company: sub.Company, Message: sub.Message,
+		Name: fields["name"], Email: fields["email"], Phone: fields["phone"],
+		Company: fields["company"], Message: fields["message"],
+		Fields: fields,
 		Client: clientData{IP: sub.IP, UserAgent: sub.UserAgent, Origin: sub.Origin, Referer: sub.Referer},
 		Spam:   spamData{Score: sub.SpamScore, Signals: signals},
 	}

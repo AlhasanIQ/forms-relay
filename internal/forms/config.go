@@ -147,6 +147,13 @@ func LoadConfig() (Config, error) {
 	if err != nil {
 		return c, err
 	}
+	for _, f := range c.Routing.Forms {
+		for _, site := range f.Sites {
+			if _, ok := c.Sites[site]; !ok {
+				return c, fmt.Errorf("form: site %q is not in FORMS_SITES", site)
+			}
+		}
+	}
 	for i := range c.Routing.Routes {
 		for _, site := range c.Routing.Routes[i].When.Site {
 			if _, ok := c.Sites[site]; !ok {

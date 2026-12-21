@@ -10,10 +10,10 @@ import (
 // doubtful message somewhere other than the main inbox, never to reject it.
 // The weights are documented in the README; change both together.
 const (
-	SignalLink           = "link"            // the message contains a URL
-	SignalManyLinks      = "many_links"      // the message contains three or more URLs
-	SignalMarkup         = "markup"          // HTML or BBCode link markup in the message
-	SignalURLInName      = "url_in_name"     // a URL where a person's name belongs
+	SignalLink           = "link"            // the message field contains a URL
+	SignalManyLinks      = "many_links"      // the message field contains three or more URLs
+	SignalMarkup         = "markup"          // HTML or BBCode link markup in the message field
+	SignalURLInName      = "url_in_name"     // a URL in the name field
 	SignalNoOrigin       = "no_origin"       // accepted without an Origin header
 	SignalNoUserAgent    = "no_user_agent"   // no User-Agent header
 	SignalScriptedClient = "scripted_client" // User-Agent of an HTTP library or CLI
@@ -47,11 +47,12 @@ func scoreSpam(sub Submission, burst bool) (int, []string) {
 		}
 	}
 
-	links := len(urlPattern.FindAllStringIndex(sub.Message, 3))
+	message := sub.role(RoleMessage)
+	links := len(urlPattern.FindAllStringIndex(message, 3))
 	add(links >= 1, SignalLink)
 	add(links >= 3, SignalManyLinks)
-	add(markupPattern.MatchString(sub.Message), SignalMarkup)
-	add(urlPattern.MatchString(sub.Name), SignalURLInName)
+	add(markupPattern.MatchString(message), SignalMarkup)
+	add(urlPattern.MatchString(sub.role(RoleName)), SignalURLInName)
 	add(strings.TrimSpace(sub.Origin) == "", SignalNoOrigin)
 	add(sub.UserAgent == "", SignalNoUserAgent)
 	add(scriptedPattern.MatchString(sub.UserAgent), SignalScriptedClient)

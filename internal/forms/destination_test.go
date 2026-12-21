@@ -17,9 +17,10 @@ var sample = Delivery{
 	Kind: KindSubmission,
 	Submission: Submission{
 		EventID: "0197a0c1-0000-7000-8000-000000000001", CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		Site: "example", Topic: "investor-deck-request", Name: "Ada Lovelace", Email: "ada_l@example.com",
-		Message: "Hi @everyone, see [my site](https://evil.example) *now*",
-		IP:      "203.0.113.9", UserAgent: "Mozilla/5.0", Origin: "https://example.com",
+		Site: "example", Topic: "investor-deck-request",
+		Fields: contact("name", "Ada Lovelace", "email", "ada_l@example.com",
+			"message", "Hi @everyone, see [my site](https://evil.example) *now*"),
+		IP: "203.0.113.9", UserAgent: "Mozilla/5.0", Origin: "https://example.com",
 		SpamScore: 25, SpamSignals: []string{SignalLink},
 	},
 }
@@ -137,8 +138,9 @@ func TestTransportErrorsDoNotLeakCredentialURLs(t *testing.T) {
 func TestTelegramTextFitsLimitAtWorstCase(t *testing.T) {
 	wide := func(n int) string { return strings.Repeat("\U0001F600", n) }
 	text := formatText(Submission{
-		Site: "example", Topic: wide(80), Name: wide(160), Email: wide(320), Phone: wide(30),
-		Company: wide(200), Message: wide(2000), IP: wide(80), SpamScore: 100,
+		Site: "example", Topic: wide(80),
+		Fields: contact("name", wide(160), "email", wide(320), "phone", wide(30), "company", wide(200), "message", wide(2000)),
+		IP:     wide(80), SpamScore: 100,
 		SpamSignals: []string{SignalLink, SignalManyLinks, SignalMarkup, SignalURLInName, SignalNoOrigin, SignalNoUserAgent, SignalScriptedClient, SignalBurst},
 	})
 	if n := units(text); n > telegramLimit {
@@ -147,7 +149,7 @@ func TestTelegramTextFitsLimitAtWorstCase(t *testing.T) {
 	if !utf8.ValidString(text) || !strings.Contains(text, "\nSpam score: 100") {
 		t.Fatalf("shortening broke the text or dropped the trailing lines:\n%s", text)
 	}
-	if short := formatText(Submission{Message: "hello"}); !strings.Contains(short, "Message: hello\n") {
+	if short := formatText(Submission{Fields: contact("message", "hello")}); !strings.Contains(short, "Message: hello\n") {
 		t.Fatalf("a short message was altered:\n%s", short)
 	}
 }
@@ -227,7 +229,7 @@ func TestDiscordMessageFitsLimitAndStaysOneBlock(t *testing.T) {
 	api := newCapture(t)
 	bot := &discord{token: "t", channelID: "123456789012345678", client: api.Client(), base: api.URL}
 	long := sample
-	long.Submission.Message = "first\nsecond " + strings.Repeat("\U0001F30D", 2000)
+	long.Submission.Fields = contact("name", "Ada Lovelace", "message", "first\nsecond "+strings.Repeat("\U0001F30D", 2000))
 	if err := bot.Deliver(context.Background(), long); err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}

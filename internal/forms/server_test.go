@@ -732,7 +732,7 @@ func TestSubmissionsAreRoutedByScoreAndContent(t *testing.T) {
 	names := func(r *recorder) []string {
 		var out []string
 		for _, d := range r.deliveries() {
-			out = append(out, d.Submission.Name)
+			out = append(out, d.Submission.Value("name"))
 		}
 		slices.Sort(out)
 		return out

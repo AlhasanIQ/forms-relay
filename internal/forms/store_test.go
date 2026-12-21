@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,11 +84,11 @@ func TestOpenStoreUpgradesFirstReleaseDatabaseWithoutReannouncing(t *testing.T) 
 		t.Fatalf("upgrade queued %d deliveries for historical rows, want 0", len(due))
 	}
 
-	accept(t, store, Submission{Site: "example", Name: "Ada", Email: "ada@example.com", Referer: "https://example.com/contact"}, "chat")
+	accept(t, store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com"), Referer: "https://example.com/contact"}, "chat")
 	if n := mustCount(t, store, "example", OutcomeSent); n != 2 {
 		t.Fatalf("sent rows = %d, want 2 (1 historical + 1 new)", n)
 	}
-	if due, _ = store.Due("chat", 10); len(due) != 1 || due[0].Submission.Name != "Ada" {
+	if due, _ = store.Due("chat", 10); len(due) != 1 || due[0].Submission.Value("name") != "Ada" {
 		t.Fatalf("due = %+v, want only the new submission", due)
 	}
 }
@@ -99,7 +101,7 @@ func TestOpenStoreMigrationIsIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open %d: %v", i, err)
 		}
-		if err := store.Log(Submission{Site: "example", Outcome: OutcomeInvalid, Name: "Ada"}); err != nil {
+		if err := store.Log(Submission{Site: "example", Outcome: OutcomeInvalid, Fields: contact("name", "Ada")}); err != nil {
 			t.Fatalf("log %d: %v", i, err)
 		}
 		if err := store.Close(); err != nil {
@@ -111,7 +113,7 @@ func TestOpenStoreMigrationIsIdempotent(t *testing.T) {
 func TestAcceptStoresSubmissionAndDeliveriesTogether(t *testing.T) {
 	store := openTestStore(t)
 	sub := accept(t, store, Submission{
-		Site: "example", Name: "Ada", Email: "ada@example.com", Message: "hello",
+		Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com", "message", "hello"),
 		SpamScore: 25, SpamSignals: []string{SignalLink},
 	}, "chat", "bus")
 	if sub.EventID == "" || sub.ID == 0 {
@@ -124,7 +126,7 @@ func TestAcceptStoresSubmissionAndDeliveriesTogether(t *testing.T) {
 			t.Fatalf("Due(%s) = %d rows, err %v; want 1", name, len(due), err)
 		}
 		got := due[0].Submission
-		if got.EventID != sub.EventID || got.Message != "hello" || got.SpamScore != 25 ||
+		if got.EventID != sub.EventID || got.Value("message") != "hello" || got.SpamScore != 25 ||
 			len(got.SpamSignals) != 1 || got.SpamSignals[0] != SignalLink || got.CreatedAt.IsZero() {
 			t.Fatalf("Due(%s) round-trip lost fields: %+v", name, got)
 		}
@@ -137,7 +139,7 @@ func TestAcceptTreatsRepeatWithinWindowAsDuplicate(t *testing.T) {
 	store.now = func() time.Time { return now }
 	planned := 0
 	submit := func() bool {
-		sub := Submission{Site: "example", Name: "Ada", Email: "ada@example.com", Message: "hello"}
+		sub := Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com", "message", "hello")}
 		duplicate, err := store.Accept(&sub, fingerprint(sub), 10*time.Minute, func(*Submission) []PlannedDelivery {
 			planned++
 			return []PlannedDelivery{{"chat", KindSubmission}}
@@ -199,7 +201,7 @@ func TestRequeueFromAnotherProcessDoesNotFailSubmissions(t *testing.T) {
 		}
 	}()
 	for i := range 300 {
-		sub := Submission{Site: "example", Name: "Ada", Email: fmt.Sprintf("ada%d@example.com", i)}
+		sub := Submission{Site: "example", Fields: contact("name", "Ada", "email", fmt.Sprintf("ada%d@example.com", i))}
 		if _, err := service.Accept(&sub, fingerprint(sub), 10*time.Minute, func(*Submission) []PlannedDelivery {
 			return []PlannedDelivery{{"chat", KindSubmission}}
 		}); err != nil {
@@ -216,7 +218,7 @@ func TestOutboxLifecycle(t *testing.T) {
 	store := openTestStore(t)
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return now }
-	accept(t, store, Submission{Site: "example", Name: "Ada", Email: "ada@example.com"}, "chat")
+	accept(t, store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com")}, "chat")
 	id := func() int64 {
 		t.Helper()
 		due, err := store.Due("chat", 10)
@@ -258,5 +260,55 @@ func TestOutboxLifecycle(t *testing.T) {
 	}
 	if stats, _ := store.OutboxStats(); len(stats) != 0 {
 		t.Fatalf("stats after delivery = %+v, want none", stats)
+	}
+}
+
+// A row written before forms were configurable has no fields column value. It
+// can still be delivered -- by a requeue, or because it was pending across the
+// upgrade -- and must read as the contact form it was.
+func TestRowsWithoutFieldsReadAsTheOriginalForm(t *testing.T) {
+	store := openTestStore(t)
+	sub := accept(t, store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com", "message", "hello")}, "chat")
+	if _, err := store.db.Exec(`UPDATE submissions SET fields = NULL WHERE id = ?`, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	due, err := store.Due("chat", 10)
+	if err != nil || len(due) != 1 {
+		t.Fatalf("Due = %d rows, err %v", len(due), err)
+	}
+	got := due[0].Submission
+	if len(got.Fields) != 5 || got.Value("name") != "Ada" || got.role(RoleEmail) != "ada@example.com" || got.role(RoleMessage) != "hello" {
+		t.Fatalf("fields rebuilt from the named columns = %+v", got.Fields)
+	}
+	if text := formatText(got); !strings.Contains(text, "Name: Ada\nEmail: ada@example.com\nPhone: n/a\nCompany: n/a\n") {
+		t.Fatalf("an old row is shown differently:\n%s", text)
+	}
+}
+
+// One damaged row must not hold up the deliveries queued behind it.
+func TestUnreadableFieldsDoNotBlockTheQueue(t *testing.T) {
+	store := openTestStore(t)
+	bad := accept(t, store, Submission{Site: "example", Fields: contact("name", "Ada", "email", "ada@example.com")}, "chat")
+	accept(t, store, Submission{Site: "example", Fields: contact("name", "Bob", "email", "bob@example.com")}, "chat")
+	if _, err := store.db.Exec(`UPDATE submissions SET fields = '{not json' WHERE id = ?`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	due, err := store.Due("chat", 10)
+	if err != nil || len(due) != 2 || due[0].Submission.Value("name") != "Ada" || due[1].Submission.Value("name") != "Bob" {
+		t.Fatalf("Due = %+v, err %v; want both rows, the damaged one from its named columns", due, err)
+	}
+}
+
+func TestFieldsOfAnyFormSurviveStorage(t *testing.T) {
+	store := openTestStore(t)
+	fields := []Field{
+		{Name: "full_name", Label: "Customer", Role: RoleName, Value: "Ada"},
+		{Name: "budget", Label: "Budget", Value: "2500"},
+		{Name: "note", Label: "Note", Role: RoleMessage, Value: ""},
+	}
+	accept(t, store, Submission{Site: "example", Fields: fields}, "chat")
+	due, err := store.Due("chat", 10)
+	if err != nil || len(due) != 1 || !slices.Equal(due[0].Submission.Fields, fields) {
+		t.Fatalf("Due = %+v, err %v; want the fields as stored", due, err)
 	}
 }

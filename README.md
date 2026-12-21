@@ -57,19 +57,29 @@ cross-origin with `fetch()`; CORS is answered for the configured sites.
 ## The endpoint
 
 `POST /api/contact` accepts `application/x-www-form-urlencoded` or
-`multipart/form-data`.
+`multipart/form-data`, up to 1 MiB. Files in a multipart body are ignored.
 
-| field             | required | notes                                                 |
-| ----------------- | -------- | ----------------------------------------------------- |
-| `site`            | yes      | a site name from `FORMS_SITES`                        |
-| `name`            | yes      | at least 2 characters                                 |
-| `email`           | yes      |                                                       |
-| `phone`           | no       |                                                       |
-| `company`         | no       |                                                       |
-| `message`         | no       | up to 2000 characters                                 |
-| `topic`           | no       | free-form label for routing; defaults to `contact`    |
-| `returnTo`        | no       | where to send a no-JS visitor; kept to the site's own origin |
+The relay reads three fields itself, on every form:
+
+| field      | required | notes                                                        |
+| ---------- | -------- | ------------------------------------------------------------ |
+| `site`     | yes      | a site name from `FORMS_SITES`                               |
+| `topic`    | no       | free-form label for routing; defaults to `contact`           |
+| `returnTo` | no       | where to send a no-JS visitor; kept to the site's own origin |
+
+Every other field belongs to the site's [form](#forms). Unless you declare
+your own, that is a contact form:
+
+| field             | required | notes                                                           |
+| ----------------- | -------- | --------------------------------------------------------------- |
+| `name`            | yes      | at least 2 characters                                           |
+| `email`           | yes      | lowercased                                                      |
+| `phone`           | no       |                                                                 |
+| `company`         | no       |                                                                 |
+| `message`         | no       | up to 2000 characters                                           |
 | `company_website` | no       | honeypot: if filled, the submission is stored and not delivered |
+
+A field the form does not declare is ignored.
 
 With `Accept: application/json` the answer is `{"ok":true,"status":"sent"}`, or
 `{"ok":false,"status":"…"}` with a 4xx or 5xx. Without it, the answer is a
@@ -80,10 +90,26 @@ is the path a form takes with JavaScript off.
 | -------------- | ---- | -------------------------------------------------------- |
 | `sent`         | 200  | stored and queued for delivery                           |
 | `accepted`     | 200  | honeypot was filled; the bot is told nothing more        |
-| `invalid`      | 400  | name or email failed validation                          |
+| `invalid`      | 400  | a field broke one of the form's rules                    |
 | `unknown_site` | 400  | `site` is not configured                                 |
 | `bad_origin`   | 403  | not posted from the site's own page                      |
+| `too_large`    | 413  | the request is over 1 MiB; nothing was stored            |
 | `server_error` | 500  | the submission could not be stored; nothing was accepted |
+
+An `invalid` JSON answer says which fields were refused and why, so a page can
+show the problem beside the input:
+
+```json
+{"ok": false, "status": "invalid", "errors": {"email": "invalid", "plan": "required"}}
+```
+
+| reason         | the value                                             |
+| -------------- | ----------------------------------------------------- |
+| `required`     | is missing or blank                                   |
+| `too_short`    | has fewer characters than `min_length`                |
+| `invalid`      | is not of the field's `type`, or misses its `pattern` |
+| `not_allowed`  | is not in `one_of`                                    |
+| `out_of_range` | is a number outside `min` and `max`                   |
 
 `GET /healthz` (also at `/api/contact/healthz`) checks the database and reports
 the running commit.
@@ -121,10 +147,81 @@ the site root, `/#contact-sent` or `/#contact-error`, instead of a `?contact=`
 parameter on `returnTo`. A static page can show a confirmation from a fragment
 with CSS `:target` alone.
 
+## Forms
+
+A form is the list of fields a site's endpoint accepts and the rules each value
+must meet. Declare one in the [routing file](#routing) for every site whose
+form is not the contact form above:
+
+```toml
+[[forms]]
+sites = ["shop"]          # leave out to replace the default form for every other site
+honeypot = "fax"          # default: company_website
+
+[[forms.fields]]
+name = "full_name"
+label = "Customer"        # shown in chats; default: the name, capitalised
+role = "name"
+required = true
+min_length = 2
+
+[[forms.fields]]
+name = "reply_to"
+type = "email"
+role = "email"
+required = true
+
+[[forms.fields]]
+name = "plan"
+one_of = ["starter", "team"]
+required = true
+
+[[forms.fields]]
+name = "details"
+role = "message"
+max_length = 4000
+```
+
+Fields are shown in chats in the order they are declared.
+
+| key          | default  |                                                                  |
+| ------------ | -------- | ---------------------------------------------------------------- |
+| `name`       | required | the form field's name: a letter, then letters, digits, `_` or `-` |
+| `label`      | from `name` | what the field is called in a chat                            |
+| `type`       | `text`   | `text`, `email` (lowercased), `url` (http or https) or `number`  |
+| `role`       | none     | `name`, `email` or `message`; see below                          |
+| `required`   | `false`  | refuse a submission without a value                              |
+| `min_length` | `0`      | fewest characters in a value that is present                     |
+| `max_length` | `1000`   | a longer value is shortened to this, not refused; at most 10000  |
+| `pattern`    | none     | [RE2](https://github.com/google/re2/wiki/Syntax) expression the whole value must match |
+| `one_of`     | none     | the only values accepted                                         |
+| `multiple`   | `false`  | accept the field several times, as a group of checkboxes sends it; each value must pass the rules, and they are joined with `, ` (values that no longer fit in `max_length` are left off) |
+| `min`, `max` | none     | bounds of a `number`, inclusive                                  |
+
+A blank optional field passes every rule. Rules are checked on the value as it
+is kept, after it has been trimmed and shortened. A field sent more than once
+keeps its first value unless it is `multiple`. A form may declare up to 40 fields,
+and cannot declare `site`, `topic`, `returnTo` or its own honeypot.
+
+A **role** tells the relay what a field means, whatever it is called. At most
+one field holds each:
+
+| role      | effect                                                                              |
+| --------- | ----------------------------------------------------------------------------------- |
+| `name`    | a URL in it is the `url_in_name` [spam signal](#spam-score)                         |
+| `email`   | named in the digest a chat gets during a [burst](#spam-controls)                    |
+| `message` | scored for links and markup; shown last in a chat, and the part shortened if the chat's length limit requires it |
+
+A form with no `message` field is never scored for links.
+
+`forms-relay check` prints every form with its rules. A stored submission keeps
+its labels and roles, so one accepted before a form changed is still delivered
+as it was submitted.
+
 ## Routing
 
 Set `FORMS_CONFIG` to a TOML file to name several destinations and decide which
-submissions go where. [routing.example.toml](routing.example.toml) is a
+submissions go where. The same file holds the [forms](#forms). [routing.example.toml](routing.example.toml) is a
 complete, commented file; the short version:
 
 ```toml
@@ -194,7 +291,11 @@ Every condition in a `when` must hold. A list holds if any of its values does.
 | `site`, `topic`                       | the submission's value is in the list                 |
 | `min_spam_score`, `max_spam_score`    | the [spam score](#spam-score) is within the bound, inclusive |
 | `spam_signal`                         | the submission has any of the listed signals          |
-| `name`, `email`, `company`, `message` | the [RE2](https://github.com/google/re2/wiki/Syntax) expression matches somewhere in the field |
+| `fields`                              | each named field matches its [RE2](https://github.com/google/re2/wiki/Syntax) expression somewhere in its value: `fields = { plan = "^team$" }` |
+| `name`, `email`, `company`, `message` | shorthand for `fields` on the default form's fields   |
+
+A condition on a field the submission's form does not have never holds, and a
+condition on a field no form declares stops the service at startup.
 
 ### Destinations
 
@@ -222,8 +323,9 @@ posted there; it stays in the database.
 
 Checks run in this order.
 
-**1. Honeypot.** A submission with `company_website` filled in is stored as
-`honeypot` and answered as if it had worked.
+**1. Honeypot.** A submission with the form's honeypot field filled in
+(`company_website` unless the form names another) is stored as `honeypot` and
+answered as if it had worked.
 
 **2. Same-site check (`bad_origin`).** Browsers attach `Origin` to every POST,
 including a plain no-JS form submission, so a request without the site's own
@@ -242,7 +344,7 @@ restores it if a real visitor is ever turned away.
 
 **3. Duplicate suppression (`duplicate`).** A repeat of an identical submission
 within `FORMS_DUPLICATE_WINDOW` is stored but not delivered again. The
-fingerprint is content only (site, email, name, message), never the address,
+fingerprint is content only (the site and every field of the form), never the address,
 so twenty people behind one IP are twenty distinct submissions. The visitor is
 told `sent` either way.
 

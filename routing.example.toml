@@ -1,4 +1,5 @@
-# forms-relay routing: where submissions can go, and which go where.
+# forms-relay routing: what each form accepts, where submissions can go, and
+# which go where.
 #
 # Point FORMS_CONFIG at a copy of this file. Without one, routing comes from
 # the TELEGRAM_* and FORMS_DISCORD_* environment variables.
@@ -6,6 +7,43 @@
 # Secrets are never written here. A key ending in _env names the environment
 # variable that holds the value. `forms-relay check` validates the file and
 # prints the result.
+
+# --- forms ------------------------------------------------------------------
+#
+# What each site's endpoint accepts. A site without a form here takes the
+# built-in contact form: name, email, phone, company, message. Sites named
+# here must be in FORMS_SITES.
+
+[[forms]]
+sites = ["shop"]
+
+[[forms.fields]]
+name = "name"
+role = "name"                     # a URL in this field counts as a spam signal
+required = true
+min_length = 2
+
+[[forms.fields]]
+name = "email"
+type = "email"
+role = "email"
+required = true
+
+[[forms.fields]]
+name = "plan"
+one_of = ["starter", "team", "enterprise"]
+required = true
+
+[[forms.fields]]
+name = "seats"
+type = "number"
+min = 1
+max = 10000
+
+[[forms.fields]]
+name = "message"
+role = "message"                  # scored for links; shown last in a chat
+max_length = 4000
 
 # --- destinations -----------------------------------------------------------
 
@@ -47,6 +85,13 @@ name = "suspect"
 when = { min_spam_score = 50 }
 to = ["triage"]
 stop = true
+
+# Large orders from the shop's form reach sales too. `fields` matches any
+# field a form declares.
+[[routes]]
+name = "enterprise"
+when = { site = ["shop"], fields = { plan = "^enterprise$" } }
+to = ["sales"]
 
 # Sales enquiries reach the sales channel, in addition to the routes below.
 [[routes]]

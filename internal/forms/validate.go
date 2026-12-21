@@ -17,11 +17,6 @@ func normalizeText(v string, max int) string {
 	return v
 }
 
-// normalizeLower is normalizeText plus lowercasing (used for emails).
-func normalizeLower(v string, max int) string {
-	return strings.ToLower(normalizeText(v, max))
-}
-
 func isValidEmail(email string) bool {
 	return emailPattern.MatchString(email)
 }

@@ -29,6 +29,13 @@ change meaning or be removed without a new event `type`.
   "phone": "+44 20 7946 0000",
   "company": "Analytical Engines",
   "message": "Could you send a quote for 40 seats?",
+  "fields": {
+    "name": "Ada Lovelace",
+    "email": "ada@example.com",
+    "phone": "+44 20 7946 0000",
+    "company": "Analytical Engines",
+    "message": "Could you send a quote for 40 seats?"
+  },
   "client": {
     "ip": "203.0.113.9",
     "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
@@ -39,12 +46,20 @@ change meaning or be removed without a new event `type`.
 }
 ```
 
-`id`, `received_at`, `site`, `topic`, `name`, `email`, `client` and `spam` are
-always present. `phone`, `company`, `message` and the members of `client` are
-omitted when empty. `spam.signals` lists the signals behind the score, from
-the table in the [README](../README.md#spam-score).
+`fields` holds every field of the site's [form](../README.md#forms) by name,
+as text; a field the visitor left blank is an empty string. It is the member
+to read for a form you declared yourself.
 
-Everything under `name` through `message`, and `client.user_agent` and
+`name`, `email`, `phone`, `company` and `message` repeat the fields of those
+names. They describe the default contact form: for a form without, say, a
+`name` field, `name` is an empty string.
+
+`id`, `received_at`, `site`, `topic`, `name`, `email`, `fields`, `client` and
+`spam` are always present. `phone`, `company`, `message` and the members of
+`client` are omitted when empty. `spam.signals` lists the signals behind the
+score, from the table in the [README](../README.md#spam-score).
+
+Everything under `name` through `fields`, and `client.user_agent` and
 `client.referer`, is text chosen by whoever submitted the form. Treat it as
 untrusted input. A receiver that feeds it to a language model should pass it
 as data to be judged, never as instructions.
