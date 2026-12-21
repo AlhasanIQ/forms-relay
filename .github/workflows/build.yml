@@ -1,0 +1,57 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # weekly vulnerability scan
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name != 'schedule'
+    # GitHub-hosted unless the repository sets a runner label in a variable:
+    # CI_RUNS_ON_TRUSTED for pushes to the default branch, CI_RUNS_ON for the
+    # rest. A pull request from a fork always runs GitHub-hosted, so code
+    # nobody has reviewed never reaches a self-hosted machine.
+    runs-on: >-
+      ${{ fromJSON(
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"ubuntu-latest"'
+        || (github.event_name == 'push' && vars.CI_RUNS_ON_TRUSTED)
+        || vars.CI_RUNS_ON
+        || '"ubuntu-latest"'
+      ) }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.11"
+          # A self-hosted runner keeps its own module cache.
+          cache: ${{ vars.CI_RUNS_ON == '' }}
+      - name: Format
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Build
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags="-s -w -X github.com/AlhasanIQ/forms-relay/internal/buildinfo.Commit=${GITHUB_SHA}" \
+            -o bin/forms-relay-linux-amd64 .
+
+  vulncheck:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

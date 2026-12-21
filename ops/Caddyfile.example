@@ -1,0 +1,14 @@
+# Route the form endpoint of each site to forms-relay, ahead of whatever serves
+# the rest of the site. Caddy replaces any X-Forwarded-For sent by the client,
+# which is what forms-relay reads the visitor's address from.
+
+example.com {
+	handle /api/contact* {
+		reverse_proxy 127.0.0.1:4400
+	}
+
+	handle {
+		root * /srv/example.com
+		file_server
+	}
+}

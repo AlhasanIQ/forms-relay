@@ -1,0 +1,64 @@
+# forms-relay routing: where submissions can go, and which go where.
+#
+# Point FORMS_CONFIG at a copy of this file. Without one, routing comes from
+# the TELEGRAM_* and FORMS_DISCORD_* environment variables.
+#
+# Secrets are never written here. A key ending in _env names the environment
+# variable that holds the value. `forms-relay check` validates the file and
+# prints the result.
+
+# --- destinations -----------------------------------------------------------
+
+[destinations.inbox]
+type = "telegram"
+token_env = "TELEGRAM_BOT_TOKEN"
+chat_id = "-1001234567890"
+# thread_id = "7"                # post into one topic of a forum group
+
+# Discord, as a bot posting in a channel...
+[destinations.sales]
+type = "discord"
+token_env = "DISCORD_BOT_TOKEN"
+channel_id = "123456789012345678"
+
+# ...or through a channel webhook.
+[destinations.press]
+type = "discord"
+url_env = "PRESS_DISCORD_WEBHOOK_URL"
+# thread_id = "123456789012345678" # post into one thread of the channel
+
+# A signed JSON POST: the hand-off to anything that should act on a submission
+# rather than read it, such as a triage agent or a classifier.
+[destinations.triage]
+type = "webhook"
+url = "https://triage.internal.example/forms"
+secret_env = "TRIAGE_WEBHOOK_SECRET"
+
+# --- routes -----------------------------------------------------------------
+#
+# Routes are evaluated top to bottom. A submission goes to the destinations of
+# every route it matches, once each; `stop = true` ends evaluation at a match.
+# All conditions of a `when` must hold. The last route must have no `when`, so
+# that nothing is stored without being delivered.
+
+# Doubtful submissions go to triage and nowhere else.
+[[routes]]
+name = "suspect"
+when = { min_spam_score = 50 }
+to = ["triage"]
+stop = true
+
+# Sales enquiries reach the sales channel, in addition to the routes below.
+[[routes]]
+name = "sales"
+when = { message = '(?i)\b(pricing|quote|invoice)\b' }
+to = ["sales"]
+
+[[routes]]
+name = "press"
+when = { site = ["example"], topic = ["press"] }
+to = ["press"]
+
+[[routes]]
+name = "everything"
+to = ["inbox"]

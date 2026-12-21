@@ -1,0 +1,26 @@
+[Unit]
+Description=forms-relay contact-form backend
+Documentation=https://github.com/AlhasanIQ/forms-relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=forms-relay
+Group=forms-relay
+WorkingDirectory=/var/lib/forms-relay
+EnvironmentFile=/etc/forms-relay/forms-relay.env
+ExecStart=/usr/local/bin/forms-relay
+Restart=always
+RestartSec=5
+
+# The service only needs to write its SQLite database. Deliveries it has not
+# finished are in that database, so a restart loses nothing.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/forms-relay
+
+[Install]
+WantedBy=multi-user.target
