@@ -32,7 +32,22 @@ func TestExampleRoutingFileIsValid(t *testing.T) {
 	if dests, _ := r.resolve(&spam); !slices.Equal(dests, []string{"triage"}) {
 		t.Fatalf("a high-scoring submission went to %v, want triage only", dests)
 	}
-	sales := Submission{Site: "example", Message: "Can I get a quote?"}
+	// The example environment must name every site the example routing does.
+	env, err := os.ReadFile("../../.env.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(env), "\n") {
+		if sites, ok := strings.CutPrefix(line, "FORMS_SITES="); ok {
+			t.Setenv("FORMS_SITES", sites)
+		}
+	}
+	t.Setenv("FORMS_CONFIG", "../../routing.example.toml")
+	if _, err := LoadConfig(); err != nil {
+		t.Fatalf(".env.example with routing.example.toml: %v", err)
+	}
+
+	sales := Submission{Site: "example", Fields: contact("message", "Can I get a quote?")}
 	if dests, _ := r.resolve(&sales); !slices.Equal(dests, []string{"sales", "inbox"}) {
 		t.Fatalf("a sales enquiry went to %v, want sales and inbox", dests)
 	}
@@ -143,8 +158,9 @@ func TestRoutingFromEnvKeepsDiscordSiteOutOfTelegram(t *testing.T) {
 
 func TestMatch(t *testing.T) {
 	sub := Submission{
-		Site: "example", Topic: "press", Name: "Ada", Email: "ada@corp.example", Company: "Analytical Engines",
-		Message: "Invoice 42 is overdue", SpamScore: 30, SpamSignals: []string{SignalLink},
+		Site: "example", Topic: "press",
+		Fields:    contact("name", "Ada", "email", "ada@corp.example", "company", "Analytical Engines", "message", "Invoice 42 is overdue"),
+		SpamScore: 30, SpamSignals: []string{SignalLink},
 	}
 	r := Routing{
 		Destinations: map[string]DestinationConfig{"d": {Type: "webhook", URL: "https://hooks.example"}},

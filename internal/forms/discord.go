@@ -56,28 +56,39 @@ func (c *discord) Deliver(ctx context.Context, d Delivery) error {
 	return err
 }
 
-// discordMessage renders a submission as a quoted block. A channel is shared
-// with other people, so network metadata (the visitor's address) is left out;
-// it stays in the database.
+// discordMessage renders a submission as a quoted block: the fields that were
+// filled in, in the form's order. A channel is shared with other people, so
+// network metadata (the visitor's address) is left out; it stays in the
+// database.
 func discordMessage(m Submission) string {
-	lines := []string{"Name: " + discordField(m.Name), "Email: " + discordField(m.Email)}
-	add := func(label, value string) {
-		if value != "" {
-			lines = append(lines, label+": "+discordField(value))
+	return fit(discordLimit, m, func(fieldLen, messageRoom int) string {
+		var lines []string
+		add := func(label, value string) {
+			if value != "" {
+				lines = append(lines, discordField(clip(label, maxLabel))+": "+value)
+			}
 		}
-	}
-	add("Phone", m.Phone)
-	add("Company", m.Company)
-	if m.Topic != defaultTopic {
-		add("Topic", m.Topic)
-	}
-	if m.SpamScore > 0 {
-		add("Spam score", spamLine(m))
-	}
-	// The message goes last: it is the part that can be long, so it is the
-	// part that is shortened when the whole exceeds Discord's limit.
-	lines = append(lines, "Message: "+discordField(m.Message))
-	return "New enquiry · " + m.Site + "\n>>> " + strings.Join(lines, "\n")
+		var message *Field
+		for i, f := range m.Fields {
+			if f.Role == RoleMessage {
+				message = &m.Fields[i]
+				continue
+			}
+			add(f.Label, discordField(clip(f.Value, fieldLen)))
+		}
+		if m.Topic != defaultTopic {
+			add("Topic", discordField(m.Topic))
+		}
+		if m.SpamScore > 0 {
+			add("Spam score", discordField(spamLine(m)))
+		}
+		// The message goes last: it is the part that can be long, so it is
+		// the part that is shortened.
+		if message != nil {
+			add(message.Label, clipUnits(discordField(message.Value), messageRoom))
+		}
+		return "New enquiry · " + m.Site + "\n>>> " + strings.Join(lines, "\n")
+	})
 }
 
 // discordField makes visitor text inert: one line, with every character

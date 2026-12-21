@@ -153,7 +153,7 @@ func TestBusDeliversThroughJetStream(t *testing.T) {
 	submit(t, s, "Ada")
 	eventually(t, "delivery", func() bool { return len(dest.deliveries()) == 1 })
 	got := dest.deliveries()[0]
-	if got.Submission.Name != "Ada" || got.Kind != KindSubmission || got.Submission.EventID == "" {
+	if got.Submission.Value("name") != "Ada" || got.Kind != KindSubmission || got.Submission.EventID == "" {
 		t.Fatalf("delivered %+v", got)
 	}
 	// Acknowledged, so gone from the work queue and closed in the record.
@@ -227,7 +227,7 @@ func TestBusRedeliversAcrossFailuresAndRelayRestart(t *testing.T) {
 	defer running(second)()
 	eventually(t, "delivery after restart", func() bool { return outbox(t, store).Pending == 0 })
 	got := dest.deliveries()
-	if len(got) != 3 || got[2].Submission.Name != "Ada" {
+	if len(got) != 3 || got[2].Submission.Value("name") != "Ada" {
 		t.Fatalf("%d attempts, want 3 ending in success", len(got))
 	}
 	eventually(t, "the stream to empty", func() bool { return f.queued() == 0 })

@@ -2,6 +2,7 @@ package forms
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -40,14 +41,12 @@ type Submission struct {
 	EventID   string
 	CreatedAt time.Time
 
-	Site      string
-	Outcome   Outcome
-	Name      string
-	Email     string
-	Phone     string
-	Company   string
-	Message   string
-	Topic     string
+	Site    string
+	Outcome Outcome
+	Topic   string
+	// Fields are the values of the site's form, in the form's order.
+	Fields []Field
+
 	IP        string
 	UserAgent string
 	Origin    string
@@ -140,7 +139,8 @@ CREATE TABLE IF NOT EXISTS submissions (
 	event_id     TEXT,
 	fingerprint  TEXT,
 	spam_score   INTEGER,
-	spam_signals TEXT
+	spam_signals TEXT,
+	fields       TEXT                      -- JSON: the form's fields, in order
 );
 
 CREATE TABLE IF NOT EXISTS deliveries (
@@ -180,6 +180,20 @@ var addedColumns = []struct{ name, ddl string }{
 	{"fingerprint", "TEXT"},
 	{"spam_score", "INTEGER"},
 	{"spam_signals", "TEXT"},
+	{"fields", "TEXT"},
+}
+
+// The name, email, phone, company and message columns hold the fields of
+// those names, for a form that has them, so the table stays readable with
+// plain SQL. The fields column is the complete record. A row written before
+// it existed has only the named columns; legacyFields rebuilds its fields.
+func legacyFields(name, email, phone, company, message string) []Field {
+	fields := []Field{}
+	values := map[string]string{"name": name, "email": email, "phone": phone, "company": company, "message": message}
+	for _, c := range defaultForm().Fields {
+		fields = append(fields, Field{Name: c.Name, Label: c.Label, Role: c.Role, Value: values[c.Name]})
+	}
+	return fields
 }
 
 // OpenStore opens (creating if needed) the SQLite database at path and brings
@@ -251,8 +265,8 @@ func hasColumn(db *sql.DB, table, column string) (bool, error) {
 
 const insertSubmission = `INSERT INTO submissions
 	(site, outcome, name, email, phone, company, message, topic, ip, user_agent,
-	 origin, referer, honeypot, created_at, event_id, fingerprint, spam_score, spam_signals)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	 origin, referer, honeypot, created_at, event_id, fingerprint, spam_score, spam_signals, fields)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 type execer interface {
 	Exec(query string, args ...any) (sql.Result, error)
@@ -264,13 +278,17 @@ func (s *Store) insert(x execer, sub *Submission, fingerprint string) error {
 	if sub.Outcome == OutcomeSent {
 		score = sub.SpamScore
 	}
+	fields, err := json.Marshal(sub.Fields)
+	if err != nil {
+		return err
+	}
 	res, err := x.Exec(insertSubmission,
 		sub.Site, string(sub.Outcome),
-		nullify(sub.Name), nullify(sub.Email), nullify(sub.Phone), nullify(sub.Company),
-		nullify(sub.Message), nullify(sub.Topic), nullify(sub.IP), nullify(sub.UserAgent),
+		nullify(sub.Value("name")), nullify(sub.Value("email")), nullify(sub.Value("phone")), nullify(sub.Value("company")),
+		nullify(sub.Value("message")), nullify(sub.Topic), nullify(sub.IP), nullify(sub.UserAgent),
 		nullify(sub.Origin), nullify(sub.Referer), boolToInt(sub.Honeypot),
 		sub.CreatedAt.Format(sqliteTime), nullify(sub.EventID), nullify(fingerprint),
-		score, nullify(strings.Join(sub.SpamSignals, ",")),
+		score, nullify(strings.Join(sub.SpamSignals, ",")), string(fields),
 	)
 	if err != nil {
 		return err
@@ -345,7 +363,7 @@ func (s *Store) Accept(sub *Submission, fingerprint string, window time.Duration
 const selectDelivery = `SELECT d.id, d.destination, d.kind, d.status, d.attempts, d.created_at,
 	       s.id, s.event_id, s.created_at, s.site, s.name, s.email, s.phone, s.company,
 	       s.message, s.topic, s.ip, s.user_agent, s.origin, s.referer,
-	       s.spam_score, s.spam_signals
+	       s.spam_score, s.spam_signals, s.fields
 	FROM deliveries d JOIN submissions s ON s.id = d.submission_id `
 
 // Due returns up to limit pending deliveries for destination whose next attempt
@@ -381,12 +399,12 @@ func (s *Store) deliveries(query string, args ...any) ([]Delivery, error) {
 			kind, created                                               string
 			createdMs                                                   int64
 			name, email, phone, company, message, topic, ip, ua, origin sql.NullString
-			referer, eventID, signals                                   sql.NullString
+			referer, eventID, signals, fields                           sql.NullString
 			score                                                       sql.NullInt64
 		)
 		if err := rows.Scan(&d.ID, &d.Destination, &kind, &d.Status, &d.Attempts, &createdMs,
 			&sub.ID, &eventID, &created, &sub.Site, &name, &email, &phone, &company,
-			&message, &topic, &ip, &ua, &origin, &referer, &score, &signals,
+			&message, &topic, &ip, &ua, &origin, &referer, &score, &signals, &fields,
 		); err != nil {
 			return nil, err
 		}
@@ -395,8 +413,13 @@ func (s *Store) deliveries(query string, args ...any) ([]Delivery, error) {
 		sub.Outcome = OutcomeSent
 		sub.EventID = eventID.String
 		sub.CreatedAt, _ = time.Parse(sqliteTime, created)
-		sub.Name, sub.Email, sub.Phone, sub.Company = name.String, email.String, phone.String, company.String
-		sub.Message, sub.Topic, sub.IP, sub.UserAgent = message.String, topic.String, ip.String, ua.String
+		// A fields value that cannot be read is treated like a missing one.
+		// Failing here would fail the whole batch, and one damaged row would
+		// hold up every delivery queued behind it.
+		if fields.String == "" || json.Unmarshal([]byte(fields.String), &sub.Fields) != nil {
+			sub.Fields = legacyFields(name.String, email.String, phone.String, company.String, message.String)
+		}
+		sub.Topic, sub.IP, sub.UserAgent = topic.String, ip.String, ua.String
 		sub.Origin, sub.Referer = origin.String, referer.String
 		sub.SpamScore = int(score.Int64)
 		if signals.String != "" {
